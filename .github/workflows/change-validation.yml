@@ -8,8 +8,13 @@ name: Change Validation
       - main
   workflow_dispatch:
 
+# Group runs by workflow and PR/ref; release-triggered runs use a separate
+# `-release` suffix. Cancel an older run when a new one uses the same group.
 concurrency:
-  group: change-validation-${{ github.event.pull_request.head.ref || github.ref_name }}
+  group: >-
+    ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{
+      github.event_name == 'release' && '-release' || ''
+    }}
   cancel-in-progress: true
 
 permissions:
@@ -31,6 +36,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup Docker Desktop macOS
         uses: ./
@@ -48,3 +55,40 @@ jobs:
           RUN --mount=type=bind,source=.,target=/src,readonly true
           EOF
           docker build -f "$probe_dir/Dockerfile" "$probe_dir"
+
+  super-linter:
+    name: Run linters
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Super-Linter
+        uses: super-linter/super-linter@2da136927bd4a73596db63044b504547c62cb854  # v9.0.0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MULTI_STATUS: false
+          VALIDATE_ALL_CODEBASE: true
+          VALIDATE_BASH: true
+          VALIDATE_MARKDOWN: true
+          VALIDATE_YAML: true
+
+  required-status-checks:
+    name: "Required Status Checks" # do not change, used in ruleset "Required Status Checks"
+    if: ${{ always() }}
+    needs:
+      - test-suite
+      - test-macos-hosted
+      - super-linter
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check validation job results
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq --exit-status \
+            'all(.[]; .result == "success" or .result == "skipped")' \
+            <<< "$NEEDS"
